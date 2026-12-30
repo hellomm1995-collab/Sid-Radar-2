@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ফোন রাডার</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;background:#141a1d;min-height:100vh;color:#d6ffe4;font-family:sans-serif;text-align:center;padding:12px}
+canvas{width:100%;max-width:700px;background:#0a1215;border:6px solid #3a454b;border-radius:14px;box-sizing:border-box;display:block;margin:10px auto}
+button{font-size:17px;padding:12px 16px;margin:4px;border:1px solid #3dff8a;border-radius:8px;background:#0b2e1c;color:#d6ffe4}
+#info{font-size:22px}
+</style>
+</head>
+<body>
+<div>
+<button id="usb">USB দিয়ে জুড়ুন</button>
+<button id="serial">না হলে এটা চাপুন</button>
+</div>
+<div id="msg">ন্যানো লাগিয়ে বোতাম চাপুন</div>
+<canvas id="c" width="700" height="620"></canvas>
+<div id="info">কোণ: -- | দূরত্ব: --</div>
+<script>
+const BAUD = 9600, MAX = 100;
+const msg = t => document.getElementById('msg').textContent = t;
+const g = document.getElementById('c').getContext('2d');
+const dots = new Map();
+let angle = 0, buf = '', busy = false;
+
+function xy(a, r){ const t = a*Math.PI/180; return [350 + r*Math.cos(t), 370 - r*Math.sin(t)]; }
+function line(a, r, color){ g.strokeStyle = color; g.beginPath(); g.moveTo(350,370); g.lineTo(...xy(a,r)); g.stroke(); }
+function box(x,y,w,h,title,value,color){
+  if(color === '#fff'){ g.fillStyle = '#c4241b'; g.fillRect(x,y,w,h); }
+  g.strokeStyle = '#d99a2b'; g.lineWidth = 2; g.strokeRect(x,y,w,h);
+  g.fillStyle = '#d99a2b'; g.font = '17px sans-serif'; g.fillText(title, x+w/2, y+24);
+  g.fillStyle = color; g.font = 'bold 34px sans-serif'; g.fillText(value, x+w/2, y+68);
+}
+let shown = 0, idleDir = 1, lastData = 0, prev = 0;
+const trail = [];
+function draw(now){
+  const dt = Math.min(now - prev, 50); prev = now;
+  const old = shown;
+  if(lastData && now - lastData < 1000) shown += (angle - shown) * Math.min(1, dt/60);
+  else { shown += idleDir * dt * 0.06; if(shown >= 160){shown = 160; idleDir = -1;} if(shown <= 0){shown = 0; idleDir = 1;} }
+  trail.push({a1:old, a2:shown, t:now});
+  while(trail.length && now - trail[0].t > 1100) trail.shift();
+  for(const [a,o] of dots) if(now - o.t > 4000) dots.delete(a);
+
+  g.clearRect(0,0,700,620); g.textAlign = 'center';
+  g.fillStyle = '#03110b'; g.beginPath(); g.moveTo(350,370); g.arc(350,370,320,Math.PI,2*Math.PI); g.fill();
+  for(const w of trail){
+    g.fillStyle = 'rgba(40,230,120,'+(0.6*(1-(now-w.t)/1100))+')';
+    g.beginPath(); g.moveTo(350,370);
+    g.arc(350,370,320,-Math.max(w.a1,w.a2)*Math.PI/180,-Math.min(w.a1,w.a2)*Math.PI/180); g.fill();
+  }
+  g.lineWidth = 1; g.strokeStyle = '#1f7a45'; g.font = '14px sans-serif';
+  for(let i=1;i<=10;i++){
+    g.beginPath(); g.arc(350,370,i*32,Math.PI,2*Math.PI); g.stroke();
+    g.fillStyle = '#9ff0bf'; g.fillText(i*10, 350+i*32-10, 387);
+  }
+  g.fillText('cm', 690, 387);
+  for(let a=0;a<=180;a+=30){ line(a,320,'#1f7a45'); g.fillStyle = '#d99a2b'; g.fillText(a+'°', ...xy(a,343)); }
+  for(let a=0;a<=180;a+=5){ g.strokeStyle = '#d99a2b'; g.beginPath(); g.moveTo(...xy(a,320)); g.lineTo(...xy(a,a%30?326:332)); g.stroke(); }
+  g.lineWidth = 3; line(shown,320,'#c9ffdc');
+
+  let near = null;
+  for(const [a,o] of dots){
+    const age = now - o.t;
+    g.globalAlpha = 1 - age/4000; g.fillStyle = '#ff3b30';
+    g.beginPath(); g.arc(...xy(a, o.d*320/MAX),7,0,7); g.fill();
+    if(age < 1200 && (!near || o.d < near.d)) near = {a, d:o.d, age};
+  }
+  g.globalAlpha = 1;
+  const on = Math.floor(now/250)%2;
+  if(near){
+    const [x,y] = xy(near.a, near.d*320/MAX);
+    const z = 18 + Math.max(0, 300-near.age)/10;
+    g.strokeStyle = '#ff3b30'; g.lineWidth = 3;
+    for(const [i,j] of [[-1,-1],[1,-1],[1,1],[-1,1]]){
+      g.beginPath(); g.moveTo(x+i*z, y+j*(z-9)); g.lineTo(x+i*z, y+j*z); g.lineTo(x+i*(z-9), y+j*z); g.stroke();
+    }
+    g.beginPath(); g.moveTo(x-z-14,y); g.lineTo(x-z+4,y); g.moveTo(x+z-4,y); g.lineTo(x+z+14,y); g.stroke();
+  }
+  box(20,410,210,90,'কোণ', Math.round(shown)+'°', '#c9ffdc');
+  box(245,410,210,90,'দূরত্ব', near ? Math.round(near.d)+' cm' : '--', near ? '#ff5a4f' : '#c9ffdc');
+  box(470,410,210,90,'অবস্থা', near ? 'বিপজ্জনক' : 'নিরাপদ', near ? '#fff' : '#3dff8a');
+  g.fillStyle = near && on ? '#c4241b' : '#0b2016'; g.fillRect(20,520,660,70);
+  g.fillStyle = near ? '#fff' : '#9ff0bf'; g.font = 'bold 30px sans-serif';
+  g.fillText(near ? '◎ টার্গেট লক!' : 'সমুদ্র পর্যবেক্ষণ চলছে...', 350, 565);
+  g.textAlign = 'left';
+  requestAnimationFrame(draw);
+}
+function feed(text){
+  buf += text;
+  const re = /(\d+),(\d+(?:\.\d+)?)\r?\n/g;
+  let m, end = 0;
+  while((m = re.exec(buf))){
+    angle = +m[1]; lastData = performance.now(); const d = +m[2]; end = re.lastIndex;
+    if(d > 0 && d <= MAX) dots.set(angle,{d, t:lastData}); else dots.delete(angle);
+    document.getElementById('info').textContent = 'কোণ: '+angle+'° | দূরত্ব: '+(d>0&&d<=MAX ? Math.round(d)+' cm' : 'সীমার বাইরে');
+  }
+  buf = buf.slice(end).slice(-100);
+}
+
+// CH340 চিপওয়ালা ন্যানোর জন্য (WebUSB)
+document.getElementById('usb').onclick = async () => {
+  if(busy) return;
+  if(!navigator.usb) return msg('এই ব্রাউজারে হবে না। Chrome ব্যবহার করুন।');
+  try{
+    const dev = await navigator.usb.requestDevice({filters:[{vendorId:0x1a86}]});
+    busy = true;
+    await dev.open();
+    if(!dev.configuration) await dev.selectConfiguration(1);
+    await dev.claimInterface(0);
+    const out = (request,value,index) => dev.controlTransferOut(
+      {requestType:'vendor',recipient:'device',request,value,index});
+    await out(0xA1,0,0);
+    await out(0x9A,0x1312,0xB282);   // 9600 baud
+    await out(0x9A,0x2518,0x00C3);   // 8N1
+    await out(0xA4,0xFF9F,0);
+    const ep = dev.configuration.interfaces[0].alternate.endpoints
+      .find(e => e.direction==='in' && e.type==='bulk');
+    msg('জুড়ে গেছে');
+    const dec = new TextDecoder();
+    while(true){
+      const r = await dev.transferIn(ep.endpointNumber, 64);
+      if(r.status !== 'ok') throw new Error(r.status);
+      feed(dec.decode(r.data,{stream:true}));
+    }
+  }catch(e){ busy = false; msg('সমস্যা: '+e.message); }
+};
+
+// অন্য চিপের জন্য (Web Serial)
+document.getElementById('serial').onclick = async () => {
+  if(busy) return;
+  if(!navigator.serial) return msg('Chrome আপডেট করুন।');
+  try{
+    const port = await navigator.serial.requestPort();
+    busy = true;
+    await port.open({baudRate:BAUD});
+    msg('জুড়ে গেছে');
+    const reader = port.readable.getReader(), dec = new TextDecoder();
+    while(true){
+      const {value,done} = await reader.read();
+      if(done) break;
+      feed(dec.decode(value,{stream:true}));
+    }
+  }catch(e){ busy = false; msg('সমস্যা: '+e.message); }
+};
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
